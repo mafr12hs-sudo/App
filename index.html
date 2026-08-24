@@ -448,8 +448,8 @@ tbody tr.row-atrasado{border-left:2px solid var(--red);}
           <div class="table-toolbar">
             <span class="table-toolbar-label">RECEITA POR ALUNO</span>
           </div>
-          <table id="dash-table">
-            <thead><tr><th>Aluno</th><th>Plano</th><th>Valor/mês</th><th>LTV Atual</th><th>Frequência</th><th>Risco</th><th>Status</th></tr></thead>
+                    <table id="dash-table">
+            <thead><tr><th>Aluno</th><th>Plano</th><th>Valor/mês</th><th>Receita Potencial</th><th>Frequência</th><th>Risco</th><th>Status</th></tr></thead>
             <tbody id="dash-tbody"></tbody>
           </table>
         </div>
@@ -623,7 +623,7 @@ tbody tr.row-atrasado{border-left:2px solid var(--red);}
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Aluno</th><th>Plano</th><th>Valor</th><th>Mês Ref.</th><th>Vencimento</th><th>Status</th><th>Ação</th></tr></thead>
+          <thead><tr><th>Aluno</th><th>Nível</th><th>Tempo</th><th>Frequência</th><th>Receita Potencial</th><th>Risco</th><th>Status</th></tr></thead>
           <tbody id="fin-tbody"></tbody>
         </table>
       </div>
@@ -800,9 +800,8 @@ tbody tr.row-atrasado{border-left:2px solid var(--red);}
       <div class="form-grid">
         <div class="form-group">
           <label class="form-label">Frequência</label>
-          <select class="form-input" id="aluno-rec-freq">
+                    <select class="form-input" id="aluno-rec-freq">
             <option value="semanal">Semanal</option>
-            <option value="quinzenal">Quinzenal</option>
           </select>
         </div>
         <div class="form-group">
@@ -1059,9 +1058,12 @@ class App {
     return this.getAlunoAulas(alunoId).map(a=>({...a,date:safeDate(a.data)})).filter(a=>a.date).sort((a,b)=>b.date-a.date)[0]||null;
   }
   getDaysSinceLastClass(alunoId){const last=this.getLastClass(alunoId);if(!last)return null;return daysBetween(last.date,new Date());}
-  getFrequency(alunoId){
-    const aulas=this.getAlunoAulas(alunoId);
-    if(!aulas.length) return null;
+    getFrequency(alunoId){
+    const todasAulas=this.getAlunoAulas(alunoId);
+    if(!todasAulas.length) return null;
+    const agora=new Date();
+    let aulas=todasAulas.filter(a=>{const d=safeDate(a.data);return d&&daysBetween(d,agora)<=60;});
+    if(!aulas.length) aulas=todasAulas;
     const presentes=aulas.filter(a=>a.presenca!==false).length;
     return Math.round((presentes/aulas.length)*100);
   }
@@ -1081,15 +1083,16 @@ class App {
     if(pay==='pendente') score+=10;
     return Math.min(100,score);
   }
-  getRiskReason(aluno){
+    getRiskReason(aluno){
     const days=this.getDaysSinceLastClass(aluno.id);
     const abs=this.getAbsencesLast30Days(aluno.id);
     const pay=this.getPaymentStatus(aluno.id);
-    if(pay==='atrasado') return'Pagamento atrasado';
-    if(days&&days>14) return`Sem aulas há ${days} dias`;
-    if(abs>=3) return'Alta taxa de faltas';
-    if(days===null) return'Sem aulas registradas';
-    return'Baixo risco';
+    const motivos=[];
+    if(pay==='atrasado') motivos.push('Pagamento atrasado');
+    if(days===null) motivos.push('Sem aulas registradas');
+    else if(days>14) motivos.push(`Sem aulas há ${days} dias`);
+    if(abs>=3) motivos.push('Alta taxa de faltas');
+    return motivos.length?motivos.join(' · '):'Baixo risco';
   }
   getLTV(aluno){
     const start=safeDate(aluno.dataInicio);if(!start) return 0;
@@ -1320,7 +1323,7 @@ class App {
       <div class="grid-4" style="margin-bottom:20px;">
         <div class="stat-card"><div class="stat-label">TEMPO DE CASA</div><div class="stat-value" style="font-size:24px;">${tempo!==null?tempo+'m':'—'}</div></div>
         <div class="stat-card"><div class="stat-label">FREQUÊNCIA</div><div class="stat-value" style="font-size:24px;color:${freq>=80?'var(--green)':freq>=60?'var(--yellow)':'var(--red)'};">${freq!==null?freq+'%':'—'}</div></div>
-        <div class="stat-card"><div class="stat-label">LTV ACUM.</div><div class="stat-value" style="font-size:22px;">${fmtBRL(ltv)}</div></div>
+                <div class="stat-card"><div class="stat-label">RECEITA POTENCIAL</div><div class="stat-value" style="font-size:22px;">${fmtBRL(ltv)}</div></div>
         <div class="stat-card"><div class="stat-label">ÚLTIMA AULA</div><div class="stat-value" style="font-size:22px;color:${dias>14?'var(--red)':dias>7?'var(--yellow)':'var(--green)'};">${dias!==null?dias+'d':'—'}</div></div>
       </div>
       <div class="grid-2">
@@ -2535,8 +2538,14 @@ byDay[key].items.push({
         byDate[key].items.push({aluno:e.aluno, date:e.date});
       });
       // Compute totals
+            // Compute totals
       const totalAulas=events.length;
-      const totalReceita=events.reduce((s,e)=>s+Number(e.aluno.valorMensal||0)/4.33,0);
+      const contados=new Set();
+      const totalReceita=events.reduce((s,e)=>{
+        if(contados.has(e.aluno.id)) return s;
+        contados.add(e.aluno.id);
+        return s+Number(e.aluno.valorMensal||0);
+      },0);
       el30.innerHTML=`
         <div class="grid-3" style="margin-bottom:20px;">
           <div class="stat-card"><div class="stat-label">AULAS PREVISTAS</div><div class="stat-value white">${totalAulas}</div></div>
@@ -2949,7 +2958,7 @@ const EC = (() => {
     localStorage.setItem(LS_MIRROR, JSON.stringify(db));   // espelho imediato
     localStorage.setItem(LS_PENDING, '1');
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
+        saveTimer = setTimeout(async () => {
       if (syncing) return;
       syncing = true;
       try {
@@ -2958,7 +2967,7 @@ const EC = (() => {
       } catch (e) {
         console.error('[EC] falha ao sincronizar — dados seguem salvos localmente', e);
         window.app?.toast?.('Sem conexão. Salvo neste dispositivo.', 'error');
-      } finally { syncing = false; }
+      } finally { syncing = false; saveTimer = null; }
     }, 1200);
   }
 
@@ -3003,8 +3012,8 @@ const EC = (() => {
         dataInicio: g('aluno-inicio').value,
         previsaoTermino: g('aluno-termino').value,
         plano: g('aluno-plano').value.trim(),
-        valorMensal: g('aluno-valor').value,
-        horasContratadas: g('aluno-horas').value,
+        valorMensal: g('aluno-valor').value !== '' ? Number(g('aluno-valor').value) : 0,
+        horasContratadas: g('aluno-horas').value !== '' ? Number(g('aluno-horas').value) : null,
         motivoEstudo: g('aluno-motivo').value.trim(),
         diaVencimento: g('aluno-venc').value !== '' ? Number(g('aluno-venc').value) : null,
         objetivoPrincipal: g('aluno-objetivo-principal').value,
@@ -3054,15 +3063,22 @@ const EC = (() => {
       sb.auth.onAuthStateChange((_e, s) => { if (s) { closeAuth(); boot(); } });
       return;
     }
-    user = session.user;
+        user = session.user;
     closeAuth();
 
     applyPatches();
 
     // Primeira execução: sobe o que já existe no localStorage.
     const raw = localStorage.getItem(LS_MIRROR);
-    let remote = await pull();
-    const vazio = !remote.alunos.length && !remote.aulas.length;
+    let remote;
+    try {
+      remote = await pull();
+    } catch (e) {
+      console.error('[EC] falha ao carregar dados do servidor', e);
+      alert('Não consegui carregar seus dados agora (sem conexão ou Supabase fora do ar). Tente recarregar a página em alguns instantes.');
+      return;
+    }
+    const vazio = !remote.alunos.length && !remote.aulas.length;  
 
     if (raw && vazio) {
       const { db, convertidos } = migrate(JSON.parse(raw));
