@@ -2214,6 +2214,32 @@ function getClassesInRange(aluno, fromDate, toDate){
   return getRecurringDates(aluno, fromDate, toDate);
 }
 
+// ─── PACOTE DE AULAS POR PAGAMENTO ───
+// Pagamento confirmado libera 1 mês de aulas a partir do dia seguinte ao
+// pagamento. Sem pagamento dentro da janela, não existe aula liberada —
+// mesmo que a recorrência semanal continuasse gerando datas por baixo.
+function getUltimoPagamento(appRef, alunoId){
+  const pagos = appRef.db.financeiro.filter(f=>f.alunoId===alunoId && f.status==='pago' && f.dataPagamento);
+  if(!pagos.length) return null;
+  return pagos.sort((a,b)=>b.dataPagamento.localeCompare(a.dataPagamento))[0];
+}
+function getJanelaPacote(pagamento){
+  const inicioPag = safeDate(pagamento.dataPagamento);
+  if(!inicioPag) return null;
+  const inicio = new Date(inicioPag); inicio.setDate(inicio.getDate()+1); inicio.setHours(0,0,0,0);
+  const fim = new Date(inicioPag); fim.setMonth(fim.getMonth()+1); fim.setHours(23,59,59,999);
+  return {inicio, fim};
+}
+function getAulasPacoteAtual(appRef, aluno){
+  const pagamento = getUltimoPagamento(appRef, aluno.id);
+  if(!pagamento) return {aulas:[], pagamento:null, janela:null};
+  const janela = getJanelaPacote(pagamento);
+  const hoje = new Date(); hoje.setHours(0,0,0,0);
+  const inicioBusca = janela.inicio > hoje ? janela.inicio : hoje;
+  const aulas = inicioBusca > janela.fim ? [] : getClassesInRange(aluno, inicioBusca, janela.fim);
+  return {aulas, pagamento, janela};
+}
+
 function fmtDayName(d){
   return ['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'][d.getDay()];
 }
@@ -2251,24 +2277,30 @@ function fmtTimeBR(d){
 
     // Inject next class card from recurrence
     if(getRecSlots(a).length>0){
-      const nextDates = getNextNClasses(a, 4);
-      const nextClass = nextDates[0];
-      const cardHTML = nextClass?`
+            const pacote = getAulasPacoteAtual(this, a);
+      let cardHTML;
+      if(!pacote.pagamento){
+        cardHTML = `<div class="alert alert-yellow" style="margin-top:12px;">⚠️ Nenhum pagamento confirmado ainda — sem aulas liberadas. Confirme o pagamento na aba Financeiro.</div>`;
+      } else if(!pacote.aulas.length){
+        cardHTML = `<div class="alert alert-yellow" style="margin-top:12px;">⚠️ O pacote do pagamento de ${fmtDateBR(safeDate(pacote.pagamento.dataPagamento))} já esgotou (válido até ${fmtDateBR(pacote.janela.fim)}). Confirme um novo pagamento pra liberar mais aulas.</div>`;
+      } else {
+        const primeira = pacote.aulas[0];
+        cardHTML = `
         <div style="background:rgba(58,255,212,0.06);border:1px solid rgba(58,255,212,0.15);border-radius:8px;padding:14px;margin-top:12px;">
-          <div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--muted);margin-bottom:8px;">PRÓXIMA AULA (recorrência)</div>
-          <div style="font-size:16px;font-weight:600;">📅 ${fmtDayName(nextClass)}, ${fmtDateBR(nextClass)}</div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--muted);margin-bottom:8px;">PRÓXIMA AULA (pacote pago em ${fmtDateBR(safeDate(pacote.pagamento.dataPagamento))})</div>
+          <div style="font-size:16px;font-weight:600;">📅 ${fmtDayName(primeira)}, ${fmtDateBR(primeira)}</div>
           ${getRecSlots(a)
   .map(s=>`<div style="font-size:14px;color:var(--muted);">🕒 ${s.hora}</div>`)
   .join('')}
           ${a.recModalidade?`<div style="font-size:13px;color:var(--muted);">💻 ${a.recModalidade}</div>`:''}
           ${a.recLink?`<div style="margin-top:6px;"><a href="${a.recLink}" target="_blank" style="color:var(--accent3);font-size:12px;">🔗 Acessar link</a></div>`:''}
-          <div style="margin-top:10px;"><div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:4px;">PRÓXIMAS 4</div>
-          <div style="font-size:12px;color:var(--muted);">${nextDates.map(d=>`✓ ${fmtDateBR(d)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`).join(' &nbsp;·&nbsp; ')}</div></div>
+          <div style="margin-top:10px;"><div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:4px;">AULAS LIBERADAS NESSE PACOTE (até ${fmtDateBR(pacote.janela.fim)})</div>
+          <div style="font-size:12px;color:var(--muted);">${pacote.aulas.map(d=>`✓ ${fmtDateBR(d)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`).join(' &nbsp;·&nbsp; ')}</div></div>
           <div style="margin-top:10px;">
             <button class="btn btn-primary btn-sm" onclick="app.gerarAgendaMes('${id}')">📄 Gerar Agenda do Mês</button>
           </div>
-        </div>`:
-        `<div class="alert alert-yellow" style="margin-top:12px;">⚠️ Nenhuma aula futura encontrada</div>`;
+        </div>`;
+      }
       
       // Find the proxima-aula section in overview and append
       const proximaSection = overview.querySelector('[id="proxima-aula-data"]');
