@@ -5,6 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
 <title>Sayford · Gestão</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<meta name="theme-color" content="#214f3e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sayford Gestão">
+<script defer src="/pwa.js"></script>
+<style>
+#sf-sync-indicator{border:1px solid var(--border);border-radius:20px;padding:5px 9px;font-size:11px;line-height:1.3;font-weight:600;background:var(--surface);color:var(--text);white-space:nowrap;cursor:pointer}
+#sf-sync-indicator[data-state="local"],#sf-sync-indicator[data-state="pending"],#sf-sync-indicator[data-state="partial"],#sf-sync-indicator[data-state="offline"]{color:#9a5200;background:#fff2db;border-color:#e5cb9c}
+#sf-sync-indicator[data-state="connected"]{color:#214f3e;background:#e4efe6;border-color:#b6d9c0}
+#sf-sync-indicator:disabled{cursor:default;opacity:.7}
+#sf-pwa-card p{font-size:13px;line-height:1.6;margin:8px 0 12px;color:var(--muted)}
+#sf-pwa-card h3{color:var(--text);font-size:16px}
+@media(max-width:440px){#header-date{display:none!important}#sf-sync-indicator{padding:4px 7px;font-size:10px}}
+</style>
 
 <style>
 :root {
@@ -407,6 +423,7 @@ tbody tr.row-atrasado{border-left:2px solid var(--red);}
       <span id="page-subtitle">DASHBOARD</span>
     </div>
     <div class="header-right">
+      <button type="button" id="sf-sync-indicator" aria-live="polite" disabled>Conectando</button>
       <div class="date-badge" id="header-date"></div>
     </div>
   </header>
@@ -792,6 +809,13 @@ tbody tr.row-atrasado{border-left:2px solid var(--red);}
           <h2 class="section-title">Config / Backup</h2>
           <p class="section-sub">Seus dados: backup, exportação e restauração.</p>
         </div>
+      </div>
+      <div class="card" id="sf-pwa-card" style="margin-bottom:20px;">
+        <h3>Aplicativo e sincronização</h3>
+        <p id="sf-cloud-status" role="status">Verificando conexão e salvamento…</p>
+        <button type="button" id="sf-install-button" class="btn btn-primary">Instalar aplicativo</button>
+        <p id="sf-install-help" tabindex="-1">Use o menu do navegador para adicionar à tela inicial.</p>
+        <p>Para acessar os mesmos dados em outro dispositivo, entre com a mesma conta. No modo local, os dados ficam somente no aparelho.</p>
       </div>
       <div class="card" style="margin-bottom:20px;">
         <p class="section-label" style="margin-bottom:12px;">BACKUP</p>
@@ -3128,7 +3152,7 @@ App.prototype.renderConfig = function(){
     const last=localStorage.getItem('ec-last-backup');
     const modo = this.localMode
       ? `<div style="margin-bottom:10px;padding:8px 12px;border:1px dashed var(--border);border-radius:6px;font-size:12px;">Modo <strong style="color:var(--accent);">LOCAL</strong> — dados só neste dispositivo, sem sincronização. <button class="btn btn-ghost btn-xs" style="margin-left:8px;" onclick="app.sairModoLocal()">Conectar conta / sair do modo local</button></div>`
-      : `<div style="margin-bottom:10px;font-size:12px;color:var(--muted);">Modo <strong style="color:var(--green);">SINCRONIZADO</strong> — dados salvos na sua conta.</div>`;
+      : `<div style="margin-bottom:10px;font-size:12px;color:var(--muted);">Modo <strong>CONTA CONECTADA</strong> — acompanhe os envios no indicador acima.</div>`;
     info.innerHTML = modo + (this.localMode?'Exporte uma cópia JSON após o fechamento.':last
       ? `Último backup: <strong style="color:var(--text);">${last}</strong>. O sistema faz um backup por dia automaticamente.`
       : `Nenhum backup automático registrado ainda hoje.`);
@@ -3758,6 +3782,16 @@ const EC = (() => {
   let syncing = false;
   let pendingResync = false;   // marca alteração ocorrida durante um push em andamento
   let lastPush = 0;
+  const readIssues = new Set();
+  const syncStateChanged = () => window.dispatchEvent(new Event('sf-sync-state'));
+  function status() {
+    if (window.app?.localMode) return {kind:'local',label:'Só local',detail:'Modo local: dados salvos apenas neste dispositivo. Conecte sua conta para sincronizar.'};
+    if (!user || !window.app?.db) return {kind:'waiting',label:'Conectando',detail:'Conta ou dados ainda não carregados. Nenhum salvamento na nuvem foi confirmado.'};
+    if (!navigator.onLine) return {kind:'offline',label:'Sem conexão',detail:'Sem conexão: as alterações ainda não enviadas ficam no espelho local deste dispositivo.'};
+    if (localStorage.getItem(LS_PENDING)) return {kind:'pending',label:'Pendente',detail:'Há alterações locais aguardando confirmação do servidor. Não feche ou troque de dispositivo até sincronizar.'};
+    if (readIssues.size) return {kind:'partial',label:'Parcial',detail:'A conta está conectada, mas parte dos dados usou o espelho local: '+[...readIssues].join(', ')+'. Confira o banco antes de trocar de aparelho.'};
+    return {kind:'connected',label:'Nuvem',detail:'Conta conectada, dados carregados do servidor e sem alterações locais pendentes.'};
+  }
 
   const isUUID = v => typeof v === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
@@ -3896,7 +3930,9 @@ const EC = (() => {
       db.bloqueios = bl.data.map(r => ({ ...r.dados, id: r.id }));
       known.despesas = new Set(de.data.map(r => r.id));
       known.bloqueios = new Set(bl.data.map(r => r.id));
+      readIssues.delete('despesas/bloqueios');
     } catch (e) {
+      readIssues.add('despesas/bloqueios');
       const mir = JSON.parse(localStorage.getItem(LS_MIRROR) || '{}');
       db.despesas = mir.despesas || [];
       db.bloqueios = mir.bloqueios || [];
@@ -3909,7 +3945,9 @@ const EC = (() => {
       if (error) throw error;
       db.tempo  = (data && data.dados && data.dados.tempo)  || {};
       db.config = (data && data.dados && data.dados.config) || {};
+      readIssues.delete('configuração');
     } catch (e) {
+      readIssues.add('configuração');
       const mir = JSON.parse(localStorage.getItem(LS_MIRROR) || '{}');
       db.tempo  = mir.tempo  || {};
       db.config = mir.config || {};
@@ -4101,6 +4139,7 @@ const EC = (() => {
   function scheduleSave(db) {
     localStorage.setItem(LS_MIRROR, JSON.stringify(db));   // espelho imediato
     localStorage.setItem(LS_PENDING, '1');
+    syncStateChanged();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(runPush, 1200);
   }
@@ -4124,6 +4163,7 @@ const EC = (() => {
     } finally {
       syncing = false;
       saveTimer = null;
+      syncStateChanged();
       if (pendingResync) { pendingResync = false; scheduleSave(window.app.db); }
       else if (parcial) { clearTimeout(saveTimer); saveTimer = setTimeout(runPush, 15000); } // re-tenta o pendente
     }
@@ -4182,6 +4222,7 @@ const EC = (() => {
     window.app.navigate('dashboard');
     window.app.populateSelects();
     window.app.updateNavAlerts();
+    syncStateChanged();
     console.log('[EC] MODO LOCAL ativo — dados só neste dispositivo, sem sincronização com o servidor.');
   }
 
@@ -4241,6 +4282,7 @@ const EC = (() => {
     window.app.updateNavAlerts();
 
     watchRemote();
+    syncStateChanged();
 
     // Backup automático: um por dia, na primeira abertura. Só marca a data se o
     // INSERT confirmar (senão tenta de novo na próxima abertura).
@@ -4260,7 +4302,7 @@ const EC = (() => {
     console.log('[EC] online —', user.email);
   }
 
-  return { boot, exportJSON, snapshot, listarBackups, restaurar, pull, push,
+  return { boot, exportJSON, snapshot, listarBackups, restaurar, pull, push, status,
            get user() { return user; }, get sb() { return sb; } };
 })();
 
@@ -4270,13 +4312,6 @@ function safeText(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'
 function sfPhone(raw){const digits=String(raw||'').replace(/\D/g,'');return !String(raw||'').trim().startsWith('+')&&[10,11].includes(digits.length)?'55'+digits:digits}
 function sfUrl(s){try{const u=new URL(s);return ['https:','http:'].includes(u.protocol)?safeText(u.href):'#'}catch{return '#'}}
 function sfBillable(a){return !a.titularId&&!a.segurarCobranca&&Number(a.valorMensal)>0&&(!a.cobrarDesde||a.cobrarDesde<=today())&&(!a.dataInicio||a.dataInicio<=today())&&(a.status==='Ativo'||(a.status==='Pausado'&&a.pausaCobrada))}
-function sfSeed(){
- if(app.db.alunos.length)return;
- const data=[...['Rodrigo','Tiago Santos','Luiz Carlos','Letícia','Gustavo','Maressa','Israel'].map(n=>[n,289]),['Ana',299],['Daniel',598],['Juliana',0],['Débora',529],['Alef',529],['Jean',200],['Camila',289,'Pausado'],['Pablison',289,'Pausado'],['Alexandra',539,'A iniciar']];
- let owner; for(const [nome,valorMensal,status='Ativo'] of data){const a={id:uid(),nome,valorMensal,status,telefone:'',cobrarDesde:'2026-12-01',recDia:null,recDia2:null,plano:'Individual'};
- if(nome==='Daniel'){owner=a.id;a.plano='Casal · titular'}if(nome==='Juliana'){a.titularId=owner;a.plano='Casal · dependente'}if(status==='A iniciar'){a.dataInicio='2026-12-15';a.segurarCobranca=true}app.db.alunos.push(a)}
- app.save();app.populateSelects();app.navigate('dashboard')
-}
 function sfStudentFields(id){
  const a=app.getAluno(id)||{};let box=byId('sf-contract');
  if(!box){box=document.createElement('div');box.id='sf-contract';box.className='card sf-panel sf-form';byId('aluno-valor').closest('.form-grid').after(box)}
@@ -4293,7 +4328,7 @@ const stages=['Contato','Experimental marcada','Proposta enviada','Matriculado',
 const leads=()=>app.db.config.leads||[];
 function sfToday(){
  const pending=leads().filter(x=>x.retorno&&x.retorno<=today()&&!stages.slice(3).includes(x.etapa));
- byId('sf-today').innerHTML='<div class="card sf-panel sf-row"><div><strong>Retornos comerciais de hoje e anteriores</strong><p>'+pending.length+' para acompanhar</p></div><button class="btn btn-secondary" onclick="app.navigate(\'comercial\')">Abrir comercial</button></div>'+(!app.db.alunos.length?'<div class="card sf-panel"><p>Carregar os valores confirmados em 30/11/2026, com Daniel e Juliana no mesmo contrato. Cobranças a partir de dezembro.</p><button class="btn btn-primary" onclick="sfSeed()">Carregar base Sayford</button></div>':'');
+ byId('sf-today').innerHTML='<div class="card sf-panel sf-row"><div><strong>Retornos comerciais de hoje e anteriores</strong><p>'+pending.length+' para acompanhar</p></div><button class="btn btn-secondary" onclick="app.navigate(\'comercial\')">Abrir comercial</button></div>';
 }
 function sfLeads(edit){
  const items=leads(),l=items.find(x=>x.id===edit)||{};
@@ -4345,3 +4380,4 @@ document.addEventListener('DOMContentLoaded',()=>{
 </script>
 </body>
 </html>
+
