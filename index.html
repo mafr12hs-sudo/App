@@ -538,7 +538,7 @@ tbody tr.row-atrasado{border-left:2px solid var(--red);}
         <div class="card" style="margin-bottom:20px;">
           <p class="section-label" style="margin-bottom:14px;">NOVA AULA</p>
           <div class="form-grid">
-            <div class="form-group"><label class="form-label">Data</label><input type="date" class="form-input" id="aula-data"></div>
+            <div class="form-group"><label class="form-label">Data</label><input type="date" class="form-input" id="aula-data"></div><div class="form-group"><label class="form-label" for="aula-hora">Horário</label><input type="time" class="form-input" id="aula-hora"></div>
             <div class="form-group"><label class="form-label">Página</label><input type="text" class="form-input" id="aula-pagina" placeholder="ex: Unit 3, p.42"></div>
           </div>
           <div class="form-group"><label class="form-label">Conteúdo</label><textarea class="form-input" id="aula-conteudo" placeholder="O que foi estudado..."></textarea></div>
@@ -1059,13 +1059,13 @@ function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2
 function fmtBRL(v){return Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});}
 function fmtDate(s){if(!s)return'—';const[y,m,d]=s.split('-');return`${d}/${m}/${y}`;}
 function fmtTs(ts){return new Date(ts).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});}
-function monthsBetween(a,b){if(!a||!b)return 0;const da=new Date(a),db=new Date(b);return Math.max(0,(db.getFullYear()-da.getFullYear())*12+db.getMonth()-da.getMonth());}
+function monthsBetween(a,b){if(!a||!b)return 0;const da=safeDate(a),db=safeDate(b);if(!da||!db)return 0;return Math.max(0,(db.getFullYear()-da.getFullYear())*12+db.getMonth()-da.getMonth());}
 function today(){return ecDayKey(new Date());}
 function currentMes(){const n=new Date();return{mes:n.getMonth()+1,ano:n.getFullYear()};}
-function daysSince(dateStr){if(!dateStr)return 0;return Math.floor((Date.now()-new Date(dateStr).getTime())/(1000*60*60*24));}
+function daysSince(dateStr){const dt=safeDate(dateStr);return dt?daysBetween(dt,new Date()):0;}
 function nomeMes(m){return['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'][m-1]||'—';}
-function safeDate(d){if(!d)return null;const x=new Date(d);return isNaN(x.getTime())?null:x;}
-function daysBetween(d1,d2){return Math.floor((d2-d1)/(1000*60*60*24));}
+function safeDate(d){if(!d)return null;if(typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)){const [y,m,day]=d.split('-').map(Number),x=new Date(y,m-1,day);return x.getFullYear()===y&&x.getMonth()===m-1&&x.getDate()===day?x:null;}const x=new Date(d);return isNaN(x.getTime())?null:x;}
+function daysBetween(d1,d2){const civil=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());return Math.round((civil(d2)-civil(d1))/86400000);}
 
 // ═══════════════════════════════════════════════════
 // APP
@@ -1225,14 +1225,14 @@ class App {
   // ─── UTILS CORE ───
   getAlunoAulas(alunoId){return this.db.aulas.filter(a=>a.alunoId===alunoId);}
   getLastClass(alunoId){
-    return this.getAlunoAulas(alunoId).map(a=>({...a,date:safeDate(a.data)})).filter(a=>a.date).sort((a,b)=>b.date-a.date)[0]||null;
+    return this.getAlunoAulas(alunoId).map(a=>({...a,date:safeDate(a.data)})).filter(a=>a.date&&ecDayKey(a.date)<=today()&&a.presenca!==false).sort((a,b)=>b.date-a.date)[0]||null;
   }
   getDaysSinceLastClass(alunoId){const last=this.getLastClass(alunoId);if(!last)return null;return daysBetween(last.date,new Date());}
     getFrequency(alunoId){
     // Fase 2 (auditoria §14/§15): frequência = presenças ÷ aulas que DEVERIAM
     // ter acontecido (agenda), só no passado. Nunca conta datas futuras.
     const aluno=this.getAluno(alunoId); if(!aluno) return null;
-    const hoje=new Date(); hoje.setHours(23,59,59,999);
+    const hoje=new Date();
     const ini=new Date(); ini.setDate(ini.getDate()-60); ini.setHours(0,0,0,0);
     const previstas=ecScheduledInRange(this, aluno, ini, hoje).filter(d=>d<=hoje).length;
     const presentes=this.getAlunoAulas(alunoId).filter(a=>{
@@ -1248,7 +1248,7 @@ class App {
   }
   getAbsencesLast30Days(alunoId){
     const now=new Date();
-    return this.getAlunoAulas(alunoId).filter(a=>{const d=safeDate(a.data);if(!d)return false;const diff=daysBetween(d,now);return diff<=30&&a.presenca===false;}).length;
+    return this.getAlunoAulas(alunoId).filter(a=>{const d=safeDate(a.data);if(!d)return false;const diff=daysBetween(d,now);return diff>=0&&diff<=30&&a.presenca===false;}).length;
   }
   getPaymentStatus(alunoId){const{mes,ano}=currentMes();const f=this.db.financeiro.find(f=>f.alunoId===(this.getAluno(alunoId)?.titularId||alunoId)&&f.mes===mes&&f.ano===ano);return f?this.statusFinanceiro(f):'pendente';}
 
@@ -1318,7 +1318,7 @@ class App {
       if(st==='pago') pagos++;
       else if(st==='parcial'){ parciais++; }
       else if(st==='atrasado'){ atrasados++; }
-      else pendentes++;
+      else if(st==='pendente') pendentes++;
       // Saldo vencido (dimensão separada): inclui parcial vencido. É a base da inadimplência.
       if(this.estaVencido(f)) atrasado+=aberto;
     });
@@ -1528,20 +1528,20 @@ class App {
     const today_date=new Date();
     return this.db.alunos.filter(a=>{
       if(!a.dataNascimento) return false;
-      const d=new Date(a.dataNascimento);
-      return d.getDate()===today_date.getDate()&&d.getMonth()===today_date.getMonth();
+      const d=safeDate(a.dataNascimento);
+      return !!d&&d.getDate()===today_date.getDate()&&d.getMonth()===today_date.getMonth();
     });
   }
   getUpcomingBirthdays(days=30){
     const today_date=new Date();
     return this.db.alunos.filter(a=>{
       if(!a.dataNascimento) return false;
-      const d=new Date(a.dataNascimento);
-      const next=new Date(today_date.getFullYear(),d.getMonth(),d.getDate());
+      const d=safeDate(a.dataNascimento);
+      if(!d)return false;const next=new Date(today_date.getFullYear(),d.getMonth(),d.getDate());
       if(next<today_date) next.setFullYear(today_date.getFullYear()+1);
       return daysBetween(today_date,next)<=days&&daysBetween(today_date,next)>0;
     }).sort((a,b)=>{
-      const da=new Date(a.dataNascimento),db=new Date(b.dataNascimento);
+      const da=safeDate(a.dataNascimento),db=safeDate(b.dataNascimento);
       const na=new Date(today_date.getFullYear(),da.getMonth(),da.getDate());
       const nb=new Date(today_date.getFullYear(),db.getMonth(),db.getDate());
       if(na<today_date) na.setFullYear(today_date.getFullYear()+1);
@@ -1561,10 +1561,10 @@ class App {
     const bdSoon=this.getUpcomingBirthdays(7);
     let bdHtml='';
     if(bdToday.length){
-      bdHtml+=`<div class="birthday-banner">🎂 <strong>Aniversário HOJE:</strong>&nbsp;${bdToday.map(a=>a.nome).join(', ')}</div>`;
+      bdHtml+=`<div class="birthday-banner">🎂 <strong>Aniversário HOJE:</strong>&nbsp;${bdToday.map(a=>safeText(a.nome)).join(', ')}</div>`;
     }
     if(bdSoon.length){
-      bdHtml+=`<div class="birthday-banner" style="background:rgba(58,255,212,0.05);border-color:rgba(58,255,212,0.15);">🎁 <strong>Próximos aniversários (7d):</strong>&nbsp;${bdSoon.map(a=>{const d=new Date(a.dataNascimento);return`${a.nome.split(' ')[0]} (${d.getDate()}/${d.getMonth()+1})`;}).join(', ')}</div>`;
+      bdHtml+=`<div class="birthday-banner" style="background:rgba(58,255,212,0.05);border-color:rgba(58,255,212,0.15);">🎁 <strong>Próximos aniversários (7d):</strong>&nbsp;${bdSoon.map(a=>{const d=safeDate(a.dataNascimento);return`${safeText(a.nome.split(' ')[0])} (${d.getDate()}/${d.getMonth()+1})`;}).join(', ')}</div>`;
     }
     document.getElementById('dashboard-birthdays').innerHTML=bdHtml;
 
@@ -1596,7 +1596,7 @@ class App {
     });
     const alertsList=document.getElementById('today-alerts-list');
     if(alerts.length){
-      alertsList.innerHTML=alerts.slice(0,5).map(al=>`<div class="alert-item"><div class="alert-icon">${al.icon}</div><div class="alert-text"><strong>${al.name}</strong><span>${safeText(al.msg)}</span></div></div>`).join('');
+      alertsList.innerHTML=alerts.slice(0,5).map(al=>`<div class="alert-item"><div class="alert-icon">${al.icon}</div><div class="alert-text"><strong>${safeText(al.name)}</strong><span>${safeText(al.msg)}</span></div></div>`).join('');
     } else {
       alertsList.innerHTML=`<div style="color:var(--muted);font-size:13px;padding:10px 0;">✅ Sem alertas no momento.</div>`;
     }
@@ -1698,7 +1698,7 @@ class App {
           <div class="cobranca-meta">${fmtBRL(this.valorAbertoDoRegistro(f))} em aberto · ${f.dataVencimento?(this.estaVencido(f)?dias+' dias de atraso':'vence em '+fmtDate(f.dataVencimento)):'vencimento a definir'} · ${nomeMes(f.mes)}/${f.ano}</div>
         </div>
         ${this.finStatusBadge(this.statusFinanceiro(f))}
-        <a href="https://wa.me/${sfPhone(a.telefone)}?text=${encodeURIComponent(msg)}" target="_blank" class="btn btn-whatsapp btn-sm" ${!tel?'hidden':''}>
+        <a href="https://wa.me/${sfPhone(a.telefone)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-sm" ${!tel?'hidden':''}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
           WhatsApp
         </a>
@@ -1724,7 +1724,7 @@ class App {
     const pay=this.getPaymentStatus(id);
     document.getElementById('perfil-overview').innerHTML=`
       <div class="perfil-header">
-        <div class="perfil-avatar">${a.nome[0].toUpperCase()}</div>
+        <div class="perfil-avatar">${safeText(a.nome[0]?.toUpperCase()||'?')}</div>
         <div>
           <div class="perfil-name">${safeText(a.nome)}</div>
           <div class="perfil-sub">${n.nivel||'—'} · ${safeText(n.tipoAula||'—')} · ${safeText(a.plano||'Sem plano')}</div>
@@ -1738,7 +1738,7 @@ class App {
         <button class="btn btn-primary btn-sm" onclick="app.abrirAulaDoAluno('${id}')">＋ Registrar aula</button>
         <button class="btn btn-ghost btn-sm" onclick="app.abrirNivelDoAluno('${id}')">Nível & roadmap</button>
         <button class="btn btn-ghost btn-sm" onclick="app.abrirNotasDoAluno('${id}')">Notas</button>
-        <button class="btn btn-ghost btn-sm" onclick="app.whatsappAluno('${id}')">WhatsApp</button>
+        <button class="btn btn-ghost btn-sm" onclick="app.whatsappAluno('${id}')">WhatsApp</button><button class="btn btn-ghost btn-sm" onclick="app.gerarAgendaMes('${id}')">Projetar mês</button>
       </div>
       <div class="grid-4" style="margin-bottom:20px;">
         <div class="stat-card"><div class="stat-label">TEMPO DE CASA</div><div class="stat-value" style="font-size:24px;">${tempo!==null?tempo+'m':'—'}</div></div>
@@ -1756,18 +1756,18 @@ class App {
             Término prev.: <span style="color:var(--text);">${fmtDate(a.previsaoTermino)}</span><br>
             Valor/mês: <span style="color:var(--accent);">${fmtBRL(a.valorMensal)}</span><br>
             Pagamento: <span>${this.finStatusBadge(pay)}</span><br>
-            Motivo estudo: <span style="color:var(--text);">${a.motivoEstudo||'—'}</span>
+            Motivo estudo: <span style="color:var(--text);">${safeText(a.motivoEstudo||'—')}</span>
           </div>
         </div>
         <div>
           <p class="section-label">PRÓXIMA AULA</p>
           <div style="margin-bottom:12px;">
             <div class="form-group" style="margin-bottom:8px;"><label class="form-label">Data</label><input type="date" class="form-input" id="proxima-aula-data" value="${safeText(a.proximaAula||'')}"></div>
-            <div class="form-group" style="margin-bottom:8px;"><label class="form-label">Horário</label><input type="time" class="form-input" id="proxima-aula-hora" value="${a.horarioAula||''}"></div>
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label">Horário</label><input type="time" class="form-input" id="proxima-aula-hora" value="${safeText(a.horarioAula||'')}"></div>
             <button class="btn btn-primary btn-sm" onclick="app.salvarProximaAula('${id}')">Salvar</button>
           </div>
           ${!a.proximaAula?`<div class="alert alert-red" style="margin-top:8px;">⚠ Sem aula marcada</div>`:''}
-          ${n.objetivo?`<div style="margin-top:12px;"><p class="section-label">OBJETIVO</p><div style="font-size:13px;color:var(--muted);">${n.objetivo}</div></div>`:''}
+          ${n.objetivo?`<div style="margin-top:12px;"><p class="section-label">OBJETIVO</p><div style="font-size:13px;color:var(--muted);">${safeText(n.objetivo)}</div></div>`:''}
         </div>
       </div>
       ${n.fortes||n.dificuldades||n.erros?`
@@ -1790,7 +1790,7 @@ class App {
           <span style="font-family:'Bebas Neue',sans-serif;font-size:24px;color:var(--accent);">${prog}%</span>
         </div>
         <div class="progress-wrap"><div class="progress-bar" style="width:${prog}%;"></div></div>
-        ${n.objetivo?`<div style="font-size:13px;color:var(--muted);margin-top:12px;">Objetivo: <span style="color:var(--text);">${n.objetivo}</span></div>`:''}
+        ${n.objetivo?`<div style="font-size:13px;color:var(--muted);margin-top:12px;">Objetivo: <span style="color:var(--text);">${safeText(n.objetivo)}</span></div>`:''}
         ${n.foco?`<div style="font-size:13px;color:var(--muted);">Foco atual: <span style="color:var(--text);">${safeText(n.foco)}</span></div>`:''}
       </div>
       <p class="section-label">HISTÓRICO DE AULAS (últimas 10)</p>
@@ -1838,7 +1838,7 @@ class App {
     if(!a) return;
     a.proximaAula=document.getElementById('proxima-aula-data').value;
     a.horarioAula=document.getElementById('proxima-aula-hora').value;
-    this.addLog(`Próxima aula agendada: ${fmtDate(a.proximaAula)} ${a.horarioAula||''}`,alunoId);
+    this.addLog(`Próxima aula agendada: ${fmtDate(a.proximaAula)} ${safeText(a.horarioAula||'')}`,alunoId);
     this.save();
     this.toast('Próxima aula salva!','success');
   }
@@ -1992,7 +1992,7 @@ class ModAlunos {
           ${dias!==null?` · Última: ${dias}d`:''}
         </div>
         ${freq!==null?`<div style="margin-bottom:10px;"><div style="font-size:11px;color:var(--muted);font-family:'JetBrains Mono',monospace;margin-bottom:3px;">FREQUÊNCIA ${freq}%</div><div class="freq-bar-wrap ${freq>=80?'freq-high':freq>=60?'freq-med':'freq-low'}"><div class="freq-bar" style="width:${freq}%;"></div></div></div>`:''}
-        ${!a.proximaAula?`<div style="font-size:11px;color:var(--yellow);margin-bottom:8px;">⚠ Sem próxima aula</div>`:`<div style="font-size:11px;color:var(--accent3);margin-bottom:8px;">📅 Próxima: ${fmtDate(a.proximaAula)} ${a.horarioAula||''}</div>`}
+        ${!a.proximaAula?`<div style="font-size:11px;color:var(--yellow);margin-bottom:8px;">⚠ Sem próxima aula</div>`:`<div style="font-size:11px;color:var(--accent3);margin-bottom:8px;">📅 Próxima: ${fmtDate(a.proximaAula)} ${safeText(a.horarioAula||'')}</div>`}
         <div class="aluno-card-footer">
           <div class="aluno-card-value">${fmtBRL(a.valorMensal)}<span style="font-size:12px;color:var(--muted);font-family:'DM Sans';font-weight:400;">/mês</span></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -2157,6 +2157,8 @@ class ModAulas {
     content.style.display='block';
     document.getElementById('aula-data').value=today();
     const a=this.app.getAluno(id);
+    document.getElementById('aula-hora').value=ecHoraDaAula(a,today());
+    document.getElementById('aula-data').onchange=e=>{document.getElementById('aula-hora').value=ecHoraDaAula(a,e.target.value);};
     const n=this.app.db.niveis[id];
     const freq=this.app.getFrequency(id);
     const dias=this.app.getDaysSinceLastClass(id);
@@ -2198,18 +2200,22 @@ class ModAulas {
     if(!this.alunoId){this.app.toast('Selecione um aluno.','error');return;}
     const data=document.getElementById('aula-data').value;
     const conteudo=document.getElementById('aula-conteudo').value.trim();
-    if(!data){this.app.toast('Data é obrigatória.','error');return;}
-    if(!conteudo){this.app.toast('Conteúdo é obrigatório.','error');return;}
+    if(!safeDate(data)||data>today()){this.app.toast('Informe uma data válida, até hoje.','error');return;}
+    if(!conteudo&&this.presenca){this.app.toast('Conteúdo é obrigatório.','error');return;}
     const alRef=this.app.getAluno(this.alunoId);
-    this.app.db.aulas.push({
-      id:uid(),alunoId:this.alunoId,data,conteudo,
-      hora:ecHoraDaAula(alRef,data),
+    const hora=document.getElementById('aula-hora').value||ecHoraDaAula(alRef,data);
+    const anterior=this.app.db.aulas.find(x=>x.alunoId===this.alunoId&&x.data===data&&(x.hora||'')===(hora||''));
+    if(anterior&&!anterior.rapida){this.app.toast('Já há uma aula registrada neste dia e horário. Confira o histórico.','error');return;}
+    const registro={
+      id:anterior?.id||uid(),alunoId:this.alunoId,data,conteudo:conteudo||'(falta)',
+      hora,
       pagina:document.getElementById('aula-pagina').value.trim(),
       homework:document.getElementById('aula-homework').value.trim(),
       presenca:this.presenca,
       status:this.presenca?'realizada':'falta',      // Fase 5 (§8)
-      duracao:Number(alRef?.recDuracao||60)
-    });
+      duracao:Number(alRef?.recDuracao||60),rapida:false
+    };
+    if(anterior)Object.assign(anterior,registro);else this.app.db.aulas.push(registro);
     const a=this.app.getAluno(this.alunoId);
     const status=this.presenca?'✓ Presente':'✗ Ausente';
     this.app.addLog(`Aula registrada (${fmtDate(data)}) — ${status}`,this.alunoId);
@@ -2235,8 +2241,8 @@ class ModAulas {
           <div style="margin-top:4px;">${a.presenca!==false?'<span class="badge badge-green">Presente</span>':'<span class="badge badge-red">Ausente</span>'}</div>
         </div>
         <div class="aula-info">
-          <div class="aula-conteudo">${a.conteudo || (a.presenca===false?'<span style="color:var(--red);">Falta</span>':'<span style="color:var(--muted);font-style:italic;">Registro rápido — sem detalhes</span>')}</div>
-          <div class="aula-meta">${a.pagina?'📄 '+a.pagina:''} ${a.homework?'· 📝 '+a.homework:''}</div>
+          <div class="aula-conteudo">${a.conteudo ? safeText(a.conteudo) : (a.presenca===false?'<span style="color:var(--red);">Falta</span>':'<span style="color:var(--muted);font-style:italic;">Registro rápido — sem detalhes</span>')}</div>
+          <div class="aula-meta">${a.pagina?'📄 '+safeText(a.pagina):''} ${a.homework?'· 📝 '+safeText(a.homework):''}</div>
         </div>
         <button class="btn btn-danger btn-xs" onclick="app.aulas.excluir('${a.id}')">✕</button>
       </div>`).join('');
@@ -2400,7 +2406,7 @@ class ModFinanceiro {
     tbody.innerHTML=desp.map(d=>`<tr>
       <td style="font-family:'JetBrains Mono',monospace;font-size:12px;">${fmtDate(d.data)}</td>
       <td style="font-weight:500;">${safeText(d.descricao)}</td>
-      <td><span class="badge badge-muted">${d.categoria||'—'}</span></td>
+      <td><span class="badge badge-muted">${safeText(d.categoria||'—')}</span></td>
       <td style="color:var(--red);font-family:'Bebas Neue',sans-serif;font-size:17px;">− ${fmtBRL(d.valor)}</td>
       <td><button class="btn btn-danger btn-xs" onclick="app.financeiro.excluirDespesa('${d.id}')">✕</button></td>
     </tr>`).join('');
@@ -2509,7 +2515,7 @@ class ModFinanceiro {
   render(){
     const mes=this.mesSel, ano=this.anoSel;
     let registros=this.app.db.financeiro.filter(f=>f.mes===mes&&f.ano===ano);
-    if(this.filtro!=='todos') registros=registros.filter(f=>this.app.statusFinanceiro(f)===this.filtro);
+    if(this.filtro!=='todos') registros=registros.filter(f=>this.filtro==='atrasado'?this.app.estaVencido(f):this.app.statusFinanceiro(f)===this.filtro);
     const tbody=document.getElementById('fin-tbody');
     if(!registros.length){
       tbody.innerHTML=`<tr><td colspan="7"><div class="empty-state"><div class="empty-icon">💰</div><h3>SEM REGISTROS</h3><p>Nenhum registro para o filtro selecionado.</p></div></td></tr>`;
@@ -2519,7 +2525,7 @@ class ModFinanceiro {
       const a=this.app.getAluno(f.alunoId);
       if(!a) return'';
       const status=this.app.statusFinanceiro(f);   // pago | parcial | atrasado | pendente
-      const atrasado=status==='atrasado';
+      const atrasado=this.app.estaVencido(f);
       const parcial=status==='parcial';
       const dias=f.dataVencimento?daysSince(f.dataVencimento):0;
       const recebido=this.app.valorRecebidoDoRegistro(f), aberto=this.app.valorAbertoDoRegistro(f);
@@ -2576,7 +2582,7 @@ class ModNotas {
     if(!notas.length){lista.innerHTML=`<div class="empty-state"><div class="empty-icon">📝</div><h3>SEM NOTAS</h3><p>Nenhuma observação registrada.</p></div>`;return;}
     lista.innerHTML=notas.map(n=>`
       <div class="nota-card">
-        <div class="nota-text">${n.texto.replace(/\n/g,'<br>')}</div>
+        <div class="nota-text">${safeText(n.texto).replace(/\n/g,'<br>')}</div>
         <div class="nota-footer">
           <span class="nota-timestamp">${fmtTs(n.timestamp)}</span>
           <button class="btn btn-danger btn-xs" onclick="app.notas.excluir('${n.id}')">Excluir</button>
@@ -2666,18 +2672,18 @@ function getRecSlots(aluno){
   if(aluno.recDia !== '' && aluno.recDia !== null && aluno.recDia !== undefined){
     slots.push({
       dia:Number(aluno.recDia),
-      hora:aluno.recHora || '00:00'
+      hora:aluno.recHora || ''
     });
   }
 
   if(aluno.recDia2 !== '' && aluno.recDia2 !== null && aluno.recDia2 !== undefined){
     slots.push({
       dia:Number(aluno.recDia2),
-      hora:aluno.recHora2 || aluno.recHora || '00:00'
+      hora:aluno.recHora2 || aluno.recHora || ''
     });
   }
 
-  return slots;
+  return slots.filter(s=>Number.isInteger(s.dia)&&s.dia>=0&&s.dia<=6&&sfValidTime(s.hora));
 }
 
 // ═══════════════════════════════════════════════════
@@ -2749,14 +2755,16 @@ function ecDataBloqueada(appRef, d){
   });
 }
 
-function ecAutoOccurrences(appRef, aluno, from, to){
-  const slots = getRecSlots(aluno);
+function ecAutoOccurrences(appRef, aluno, from, to, options={}){
+  const slots = getRecSlots(aluno).filter(s=>Number.isInteger(s.dia)&&s.dia>=0&&s.dia<=6&&sfValidTime(s.hora));
   if(!slots.length) return [];
+  if(options.projection&&!['Ativo','A iniciar'].includes(aluno.status))return [];
   const out = [];
   const start = ecStartOfDay(from), end = ecStartOfDay(to);
   for(let d=new Date(start); d<=end; d.setDate(d.getDate()+1)){
     if(!ecFreqAtivaNaData(aluno, d)) continue;
-    if(!ecBillingAtivoNaData(appRef, aluno, d)) continue;
+    const day=ecDayKey(d);if(aluno.dataInicio&&day<aluno.dataInicio)continue;if(aluno.dataEncerramento&&day>aluno.dataEncerramento)continue;
+    if(!options.projection&&!ecBillingAtivoNaData(appRef, aluno, d)) continue;
     if(ecDataBloqueada(appRef, d)) continue;           // férias/feriado
     slots.forEach(s=>{
       if(d.getDay()!==s.dia) return;
@@ -2786,11 +2794,11 @@ function getHorasMes(appRef, aluno, mes, ano){
   const c=(mes&&ano)?{mes,ano}:currentMes();
   const horasPorAula=Number(aluno.recDuracao||60)/60;
   const first=new Date(c.ano,c.mes-1,1), last=new Date(c.ano,c.mes,0); last.setHours(23,59,59,999);
-  const nAulas=(appRef.db.aulas||[]).filter(a=>{
+  const realizadasReg=(appRef.db.aulas||[]).filter(a=>{
     if(a.alunoId!==aluno.id||a.presenca===false) return false;
     const d=safeDate(a.data); return d && d>=first && d<=last;
-  }).length;
-  const realizadas=Math.round(nAulas*horasPorAula*10)/10;
+  });
+  const realizadas=Math.round(realizadasReg.reduce((s,r)=>s+Number(r.duracao||horasPorAula*60)/60,0)*10)/10;
   const contratadas=Number(aluno.horasContratadas||0);
   return {contratadas, realizadas, restantes:Math.round((contratadas-realizadas)*10)/10};
 }
@@ -2806,12 +2814,12 @@ function ecOverridesDoMes(aluno, y, m){
 
 // ═══ API PÚBLICA — todo consumidor usa isto ═══
 // Ocorrências agendadas (auto + manuais − removidas) em [from,to], como Date[].
-function ecScheduledInRange(appRef, aluno, from, to){
+function ecScheduledInRange(appRef, aluno, from, to, options={}){
   appRef = appRef || window.app || app;
   const start=ecStartOfDay(from), end=ecStartOfDay(to);
   const key=d=>`${ecDayKey(d)}#${ecPad(d.getHours())}:${ecPad(d.getMinutes())}`;
   const porSlot=new Map(); // dia+hora -> Date (permite 2+ aulas no mesmo dia)
-  ecAutoOccurrences(appRef, aluno, start, end).forEach(occ=>{ porSlot.set(key(occ), occ); });
+  ecAutoOccurrences(appRef, aluno, start, end, options).forEach(occ=>{ porSlot.set(key(occ), occ); });
   const cur=new Date(start.getFullYear(), start.getMonth(), 1);
   const lastM=new Date(end.getFullYear(), end.getMonth(), 1);
   for(; cur<=lastM; cur.setMonth(cur.getMonth()+1)){
@@ -2823,7 +2831,8 @@ function ecScheduledInRange(appRef, aluno, from, to){
       [...porSlot.keys()].forEach(k=>{ if(prefixes.some(p=>k.startsWith(p))) porSlot.delete(k); });
     }
     add.forEach(x=>{
-      const dt=new Date(y,m,x.dia);
+      const dt=new Date(y,m,Number(x.dia));
+      if(dt.getMonth()!==m||!Number.isInteger(Number(x.dia))||!sfValidTime(x.hora))return;
       if(ecStartOfDay(dt)<start || ecStartOfDay(dt)>end) return;
       const [h,mm]=(x.hora||'00:00').split(':');
       dt.setHours(Number(h||0),Number(mm||0),0,0);
@@ -2838,10 +2847,10 @@ function getClassesInRange(aluno, fromDate, toDate){
   return ecScheduledInRange(window.app||app, aluno, fromDate, toDate);
 }
 function getNextClass(aluno){
-  const now = ecStartOfDay(new Date());
+  const now = new Date();
   const future = new Date(now); future.setDate(future.getDate()+90);
   const dates = ecScheduledInRange(window.app||app, aluno, now, future);
-  return dates.length?dates[0]:null;
+  return dates.find(d=>d>=now)||null;
 }
 
 // Compat: perfil/dashboard/calendário pedem {aulas, pagamento, janela}.
@@ -2998,11 +3007,9 @@ function fmtTimeBR(d){
         <div style="background:rgba(58,255,212,0.06);border:1px solid rgba(58,255,212,0.15);border-radius:8px;padding:14px;margin-top:12px;">
           <div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--muted);margin-bottom:8px;">PRÓXIMA AULA (pacote pago em ${fmtDateBR(safeDate(pacote.pagamento.dataPagamento))})</div>
           <div style="font-size:16px;font-weight:600;">📅 ${fmtDayName(primeira)}, ${fmtDateBR(primeira)}</div>
-          ${getRecSlots(a)
-  .map(s=>`<div style="font-size:14px;color:var(--muted);">🕒 ${s.hora}</div>`)
-  .join('')}
-          ${a.recModalidade?`<div style="font-size:13px;color:var(--muted);">💻 ${a.recModalidade}</div>`:''}
-          ${a.recLink?`<div style="margin-top:6px;"><a href="${sfUrl(a.recLink)}" target="_blank" style="color:var(--accent3);font-size:12px;">🔗 Acessar link</a></div>`:''}
+          ${`<div style="font-size:14px;color:var(--muted);">🕒 ${fmtTimeBR(primeira)}</div>`}
+          ${a.recModalidade?`<div style="font-size:13px;color:var(--muted);">💻 ${safeText(a.recModalidade)}</div>`:''}
+          ${a.recLink?`<div style="margin-top:6px;"><a href="${sfUrl(a.recLink)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent3);font-size:12px;">🔗 Acessar link</a></div>`:''}
           <div style="margin-top:10px;"><div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:4px;">AULAS LIBERADAS NESSE PACOTE (até ${fmtDateBR(pacote.janela.fim)})</div>
           <div style="font-size:12px;color:var(--muted);">${pacote.aulas.map(d=>`✓ ${fmtDateBR(d)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`).join(' &nbsp;·&nbsp; ')}</div></div>
           <div style="margin-top:10px;">
@@ -3119,7 +3126,7 @@ App.prototype.reagendarDiaPrompt = function(){
   const para=Number(prompt(`Reagendar o dia ${de} para qual dia?`));
   if(!para||para<1||para>31) return;
   const horaAtual=ecResolveMonth(a,ano,mes)[de]||a.recHora||'07:30';
-  const hora=(prompt(`Horário no dia ${para}:`, horaAtual)||horaAtual).trim();
+  const resposta=prompt(`Horário no dia ${para}:`, horaAtual);if(resposta===null)return;const hora=resposta.trim();if(!sfValidTime(hora)||de>new Date(ano,mes+1,0).getDate()||para>new Date(ano,mes+1,0).getDate()||!ecResolveMonth(a,ano,mes)[de]){this.toast('Confira o dia e o horário.','error');return;}
   this.reagendarDia(st.alunoId,ano,mes,de,para,hora);
   this.save(); this.renderCalendarEditor();
 };
@@ -3393,7 +3400,7 @@ App.prototype.renderCalendarEditor = function(){
       if(e.target.classList.contains('cal-aula')){
         const atual=ecResolveMonth(a,ano,mes)[dia]||horaPadrao;
         const nova=prompt(`Horário da aula do dia ${dia}:`, atual);
-        if(nova && /^\d{1,2}:\d{2}$/.test(nova.trim())){
+        if(nova && sfValidTime(nova.trim())){
           ecSetHora(a,ano,mes,dia,nova.trim());
           this.save(); this.renderCalendarEditor();
         }
@@ -3421,6 +3428,7 @@ App.prototype.registrarAulaRapida = function(alunoId, hora, data){
   const a = this.getAluno(alunoId);
   if(!a) return;
   const dia = data || today();
+  if(!safeDate(dia)||dia>today()){this.toast('Não é possível registrar aula futura como realizada ou falta.','error');return;}
   const h = hora || ecHoraDaAula(a,dia);
   // Vínculo por aluno+data+HORA: 19:00 e 20:00 são registros independentes.
   const jaTem = this.db.aulas.some(x=>x.alunoId===alunoId && x.data===dia && (x.hora||'')===(h||''));
@@ -3455,6 +3463,7 @@ App.prototype.registrarFalta = function(alunoId, hora, data){
   const a = this.getAluno(alunoId);
   if(!a) return;
   const dia = data || today();
+  if(!safeDate(dia)||dia>today()){this.toast('Não é possível registrar aula futura como realizada ou falta.','error');return;}
   const h = hora || ecHoraDaAula(a,dia);
   // casa pelo mesmo horário; horário diferente é outro registro.
   const existente = this.db.aulas.find(x=>x.alunoId===alunoId && x.data===dia && (x.hora||'')===(h||''));
@@ -3476,7 +3485,7 @@ App.prototype.agenda = {
     if(self.renderBloqueios) self.renderBloqueios();
     const ativos = self.db.alunos.filter(a=>a.status==='Ativo');
     const now = new Date(); now.setHours(0,0,0,0);
-    const in30 = new Date(now); in30.setDate(in30.getDate()+30);
+    const in30 = new Date(now); in30.setDate(in30.getDate()+29);in30.setHours(23,59,59,999);
 
     // Filter
     const filterAluno = document.getElementById('agenda-aluno-filter')?.value||'';
@@ -3491,7 +3500,7 @@ App.prototype.agenda = {
     events.sort((a,b)=>a.date-b.date);
 
     // Próximas aulas (next 7 days)
-    const in7 = new Date(now); in7.setDate(in7.getDate()+7);
+    const in7 = new Date(now); in7.setDate(in7.getDate()+6);in7.setHours(23,59,59,999);
     const proximas = events.filter(e=>e.date<=in7);
     const proxEl = document.getElementById('agenda-proximas-list');
     if(proxEl){
@@ -3517,7 +3526,7 @@ byDay[key].items.push({
               <div class="today-aula-time">${fmtTimeBR(it.date)}</div>
               <div>
                 <div class="today-aula-name">${safeText(al.nome)}</div>
-                <div class="today-aula-nivel">${al.recModalidade||'—'}${al.recLink?` · <a href="${sfUrl(al.recLink)}" target="_blank" style="color:var(--accent3);">Meet</a>`:''}</div>
+                <div class="today-aula-nivel">${safeText(al.recModalidade||'—')}${al.recLink?` · <a href="${sfUrl(al.recLink)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent3);">Meet</a>`:''}</div>
               </div>
             </div>`;
             }).join('')}
@@ -3540,7 +3549,7 @@ byDay[key].items.push({
         if(dias!==null&&dias>14) alerts.push({icon:'📅',name:a.nome,msg:`Mais de 14 dias sem aula registrada`});
       });
       alertsEl.innerHTML=alerts.length
-        ?alerts.map(al=>`<div class="alert-item"><div class="alert-icon">${al.icon}</div><div class="alert-text"><strong>${al.name}</strong><span>${safeText(al.msg)}</span></div></div>`).join('')
+        ?alerts.map(al=>`<div class="alert-item"><div class="alert-icon">${al.icon}</div><div class="alert-text"><strong>${safeText(al.name)}</strong><span>${safeText(al.msg)}</span></div></div>`).join('')
         :`<div style="color:var(--muted);font-size:13px;">✅ Nenhum alerta.</div>`;
     }
 
@@ -3560,6 +3569,7 @@ byDay[key].items.push({
       });
       // Métrica OPERACIONAL (não financeira): horas previstas no período.
       // Não reconstrói receita via valorMensal — receita vem do Financeiro central.
+      const totalAulas=events.length;
       const totalHoras=events.reduce((s,e)=> s+Number(e.aluno.recDuracao||60)/60, 0);
       el30.innerHTML=`
         <div class="grid-3" style="margin-bottom:20px;">
@@ -3571,7 +3581,7 @@ byDay[key].items.push({
           ${Object.entries(byDate).map(([dt,{date,items}])=>`
             <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:12px;min-width:160px;">
               <div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:1px;color:var(--accent);margin-bottom:6px;">${fmtDayName(date).toUpperCase().slice(0,3)} ${dt.slice(0,5)}</div>
-              ${items.map(it=>`<div style="font-size:12px;padding:2px 0;">${fmtTimeBR(it.date)} <strong>${it.aluno.nome.split(' ')[0]}</strong></div>`).join('')}
+              ${items.map(it=>`<div style="font-size:12px;padding:2px 0;">${fmtTimeBR(it.date)} <strong>${safeText(it.aluno.nome.split(' ')[0])}</strong></div>`).join('')}
             </div>`).join('')}
         </div>`;
     }
@@ -3682,7 +3692,7 @@ byDay[key].items.push({
       if(alertsEl2){
         const cur2=alertsEl2.innerHTML;
         const noAlerts2=cur2.includes('Sem alertas');
-        const extra2=avisosPacote.slice(0,5).map(al=>`<div class="alert-item"><div class="alert-icon">${al.icon}</div><div class="alert-text"><strong>${al.name}</strong><span>${safeText(al.msg)}</span></div></div>`).join('');
+        const extra2=avisosPacote.slice(0,5).map(al=>`<div class="alert-item"><div class="alert-icon">${al.icon}</div><div class="alert-text"><strong>${safeText(al.name)}</strong><span>${safeText(al.msg)}</span></div></div>`).join('');
         if(noAlerts2) alertsEl2.innerHTML=extra2;
         else alertsEl2.innerHTML=cur2+extra2;
       }
@@ -3740,7 +3750,7 @@ byDay[key].items.push({
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="btn btn-ghost btn-xs open-perfil-btn" data-aluno-id="${a.id}">Perfil</button>
             <button class="btn btn-ghost btn-xs wk-request-btn" data-aluno-id="${a.id}">WK</button>
-            <button class="btn btn-ghost btn-xs" onclick="app.gerarAgendaMes('${a.id}')">📄</button>
+            <button class="btn btn-ghost btn-xs" onclick="app.gerarAgendaMes('${a.id}')">Projetar mês</button>
             <button class="btn btn-ghost btn-xs" onclick="app.alunos.openModal('${a.id}')">Editar</button>
             <button class="btn btn-danger btn-xs" onclick="app.alunos.excluir('${a.id}')">✕</button>
           </div>
@@ -3780,7 +3790,8 @@ const EC = (() => {
   let known = {};      // ids que existem no servidor, por coleção
   let saveTimer = null;
   let syncing = false;
-  let pendingResync = false;   // marca alteração ocorrida durante um push em andamento
+  let pendingResync = false;
+  let saveRevision=0;   // marca alteração ocorrida durante um push em andamento
   let lastPush = 0;
   const readIssues = new Set();
   const syncStateChanged = () => window.dispatchEvent(new Event('sf-sync-state'));
@@ -3873,6 +3884,7 @@ const EC = (() => {
     (db.alunos || []).forEach(a => {
       if (!isUUID(a.id)) { map[a.id] = newId(); a.id = map[a.id]; }
     });
+    (db.alunos||[]).forEach(a=>{if(map[a.titularId])a.titularId=map[a.titularId];});
     ['aulas','financeiro','notas','log'].forEach(c => {
       (db[c] || []).forEach(r => {
         if (map[r.alunoId]) r.alunoId = map[r.alunoId];
@@ -3891,7 +3903,7 @@ const EC = (() => {
   // Devolve exatamente o formato que os módulos já esperam.
 
   async function pull() {
-    const q = t => sb.from(t).select('*').eq('professor_id', user.id);
+    const q = async t=>{const data=[];const pageSize=500,key=t==='niveis'?'aluno_id':'id';for(let from=0;;from+=pageSize){const r=await sb.from(t).select('*').eq('professor_id',user.id).order(key).range(from,from+pageSize-1);if(r.error)return r;data.push(...r.data);if(r.data.length<pageSize)return {data,error:null};}};
     const [al, au, fi, no, ni, lo] = await Promise.all(
       ['alunos','aulas','financeiro','notas','niveis','log'].map(q)
     );
@@ -3922,8 +3934,8 @@ const EC = (() => {
     // Se as tabelas não existirem no Supabase, caem no espelho local.
     try {
       const [de, bl] = await Promise.all([
-        sb.from('despesas').select('*').eq('professor_id', user.id),
-        sb.from('bloqueios').select('*').eq('professor_id', user.id)
+        q('despesas'),
+        q('bloqueios')
       ]);
       if (de.error || bl.error) throw (de.error || bl.error);
       db.despesas = de.data.map(r => ({ ...r.dados, id: r.id }));
@@ -4082,6 +4094,8 @@ const EC = (() => {
     const { data, error } = await sb.from('backups').select('snapshot').eq('professor_id',user.id).eq('id', backupId).single();
     if (error) { console.error(error); return { ok:false, motivo:'não consegui ler o backup' }; }
     const snap = data.snapshot || {};
+    if(syncing||saveTimer||localStorage.getItem(LS_PENDING))return {ok:false,motivo:'aguarde a sincronização das alterações pendentes'};
+    try{sfCheckBackup(snap);await snapshot('pre-restore');}catch(e){return {ok:false,motivo:'backup atual não preservado ou arquivo inválido'};}
     // 1) aplica o snapshot como estado atual e sobe pro servidor
     window.app.db = snap;
     try {
@@ -4097,13 +4111,14 @@ const EC = (() => {
 
     // Comparação normalizada, forte o suficiente pra detectar id ausente,
     // registro extra e dado divergente — não só tamanho de array.
-    const canon = v => JSON.stringify(v, Object.keys(v||{}).sort());
+    const normalize = v=>Array.isArray(v)?v.map(normalize):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,normalize(v[k])])):v;
+    const canon = v => JSON.stringify(normalize(v));
     // normaliza campos que o round-trip promove/deriva (status é cache; presenca
     // vira boolean no banco) pra não acusar divergência onde não há.
     const canonRec = r => {
-      const c = {...r}; delete c.status;
+      const c = {...r};
       if('presenca' in c) c.presenca = c.presenca!==false;
-      return JSON.stringify(c, Object.keys(c).sort());
+      return canon(c);
     };
     const mapaPorId = arr => { const m={}; (arr||[]).forEach(r=>{ m[r.id]=canonRec(r); }); return m; };
     const arraysIguais = (A,B) => {
@@ -4137,24 +4152,25 @@ const EC = (() => {
   // ─── SYNC ────────────────────────────────────────────────────
 
   function scheduleSave(db) {
-    localStorage.setItem(LS_MIRROR, JSON.stringify(db));   // espelho imediato
-    localStorage.setItem(LS_PENDING, '1');
+    try{localStorage.setItem(LS_MIRROR, JSON.stringify(db));localStorage.setItem(LS_PENDING, '1');}catch(e){window.app?.toast?.('Falha ao salvar neste dispositivo. Exporte o backup antes de fechar.','error');throw e;}
+    saveRevision++;if(syncing)pendingResync=true;
     syncStateChanged();
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(runPush, 1200);
+    clearTimeout(saveTimer);saveTimer=null;
+    if(!syncing)saveTimer = setTimeout(runPush, 1200);
   }
   async function runPush() {
     if (syncing) { pendingResync = true; return; }
     syncing = true;
+    const revision=saveRevision;
     let parcial = false;
     try {
-      const res = await push(window.app.db);   // sempre o estado ATUAL
+      const res = await push(JSON.parse(JSON.stringify(window.app.db)));   // sempre o estado ATUAL
       if (res && res.falhas && res.falhas.length) {
         parcial = true;
         // sync PARCIAL: mantém LS_PENDING, avisa discreto, reagenda.
         window.app?.toast?.('Sincronização parcial pendente ('+res.falhas.join(', ')+'). Tentando de novo…', 'info');
       } else {
-        localStorage.removeItem(LS_PENDING);   // só limpa se tudo confirmou
+        if(revision===saveRevision&&!pendingResync)localStorage.removeItem(LS_PENDING);   // só limpa se esta revisão confirmou
       }
     } catch (e) {
       parcial = true;
@@ -4176,7 +4192,7 @@ const EC = (() => {
         async () => {
           if (Date.now() - lastPush < 3000) return;   // eco da própria gravação
           if (syncing || saveTimer || localStorage.getItem(LS_PENDING)) return;
-          const fresh=await pull();if(syncing||saveTimer||localStorage.getItem(LS_PENDING))return;window.app.db=fresh;
+          let fresh;try{fresh=await pull()}catch(e){console.warn('[EC] Atualização remota indisponível.',e.message);return}if(syncing||saveTimer||localStorage.getItem(LS_PENDING))return;window.app.db=fresh;window.app.populateSelects();window.app.updateNavAlerts();
           window.app.navigate(window.app.currentPage);
         })
       .subscribe();
@@ -4322,7 +4338,7 @@ function sfStudentFields(id){
 function sfValidStudent(){
  const owner=byId('sf-owner').value,id=byId('aluno-edit-id').value;
  if(owner&&(Number(byId('aluno-valor').value)>0||app.db.alunos.some(a=>a.titularId===id))){app.toast('No dependente, use mensalidade zero. Um titular com dependentes precisa manter a própria cobrança.','error');return false}
- const due=byId('aluno-venc');if(!due.checkValidity()||Number(byId('aluno-valor').value)<0){app.toast('Confira a mensalidade e o dia de vencimento (1 a 31).','error');return false}return true;
+ const due=byId('aluno-venc');if(!due.checkValidity()||!Number.isFinite(Number(byId('aluno-valor').value))||Number(byId('aluno-valor').value)<0){app.toast('Confira a mensalidade e o dia de vencimento (1 a 31).','error');return false}const day=byId('aluno-rec-dia').value,hour=byId('aluno-rec-hora').value,day2=byId('aluno-rec-dia2').value,hour2=byId('aluno-rec-hora2').value;if((day!==''&&!sfValidTime(hour))||(day2!==''&&!sfValidTime(hour2||hour))||(day!==''&&day2===day&&hour===(hour2||hour))){app.toast('Confira os dias e horários da recorrência; não duplique o mesmo horário.','error');return false}return true;
 }
 const stages=['Contato','Experimental marcada','Proposta enviada','Matriculado','Perdido'];
 const leads=()=>app.db.config.leads||[];
@@ -4364,7 +4380,7 @@ document.querySelectorAll('.nav-item').forEach(el=>{el.tabIndex=0;el.setAttribut
 byId('aluno-status').add(new Option('A iniciar','A iniciar'));
 function sfInvoice(fin){
  const form=byId('sf-invoice'),db=fin.app.db,sel=form.elements.aluno,prior=sel.value;sel.replaceChildren(new Option('Selecionar',''));for(const a of db.alunos.filter(x=>!x.titularId))sel.add(new Option(a.nome,a.id));sel.value=prior;form.elements.mes.value=fin.app.ymKey(fin.mesSel,fin.anoSel);
- function fill(){const a=fin.app.getAluno(sel.value),[year,month]=form.elements.mes.value.split('-').map(Number);const f=db.financeiro.find(x=>x.alunoId===sel.value&&x.ano===year&&x.mes===month);form.elements.valor.value=f?fin.app.valorDoRegistro(f):a?.valorMensal??'';form.elements.vence.value=f?.dataVencimento||''}
+ function fill(){const a=fin.app.getAluno(sel.value),[year,month]=form.elements.mes.value.split('-').map(Number);const f=db.financeiro.find(x=>x.alunoId===sel.value&&x.ano===year&&x.mes===month);form.elements.valor.value=f?fin.app.valorDoRegistro(f):a?.valorMensal??'';form.elements.vence.value=f?.dataVencimento||(!f&&a?.diaVencimento&&year&&month?sfDueDate(a,year,month):'')}
  sel.onchange=fill;form.elements.mes.onchange=fill;fill();
  form.onsubmit=e=>{e.preventDefault();const id=sel.value,[ano,mes]=form.elements.mes.value.split('-').map(Number),valor=Number(form.elements.valor.value);if(!id||!ano||!mes||!Number.isFinite(valor)||valor<0)return;
  let f=db.financeiro.find(x=>x.alunoId===id&&x.ano===ano&&x.mes===mes);if(f&&valor<fin.app.valorRecebidoDoRegistro(f)){fin.app.toast('O valor deve cobrir o que já foi recebido.','error');return}if(!f){f={id:uid(),alunoId:id,ano,mes,valorPago:0};db.financeiro.push(f)}f.valorCobrado=valor;f.dataVencimento=form.elements.vence.value||null;f.status=fin.app.statusFinanceiro(f);fin.app.save();fin.mesSel=mes;fin.anoSel=ano;fin.mudarMes(0);fin.app.updateNavAlerts();fin.app.toast('Cobrança salva.','success')};
@@ -4378,6 +4394,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 });
 
 </script>
+<script defer src="/planning.js"></script>
 </body>
 </html>
 

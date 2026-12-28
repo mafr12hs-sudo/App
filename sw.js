@@ -1,6 +1,6 @@
 /* Only cache the public static application shell, never Supabase requests or user data. */
-const CACHE = 'sayford-gestao-shell-20261222-v1';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/pwa.js', '/icons/icon-192.png', '/icons/icon-512.png'];
+const CACHE = 'sayford-gestao-shell-20261228-v2';
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/pwa.js', '/planning.js', '/icons/icon-192.png', '/icons/icon-512.png'];
 const STATIC = new Set(SHELL);
 
 self.addEventListener('install', event => {
